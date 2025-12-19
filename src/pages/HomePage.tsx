@@ -31,17 +31,17 @@ export default function HomePage() {
   // ======================
   const storageUsed =
     storageStats?.storageUsed ??
-    storageStats?.storage_used ??
+    storageStats?.storageUsed ??
     0;
 
   const fileCount =
     storageStats?.fileCount ??
-    storageStats?.file_count ??
+    storageStats?.fileCount ??
     0;
 
   const filesByType =
     storageStats?.filesByType ??
-    storageStats?.files_by_type ??
+    storageStats?.filesByType ??
     {
       image: 0,
       video: 0,

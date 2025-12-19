@@ -3,6 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { useDropzone } from 'react-dropzone';
 import { toast } from 'react-hot-toast';
 import { filesApi } from '@/api/files';
+import axiosInstance from '@/utils/axios';
 import { formatFileSize, formatRelativeTime } from '@/utils/helpers';
 import {
   Upload,
@@ -15,18 +16,35 @@ import {
   Heart,
   MoreVertical,
   X,
+  Share2,
 } from 'lucide-react';
 
 const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000';
 
 export default function FilesPage() {
   const queryClient = useQueryClient();
+
   const [uploadingFiles, setUploadingFiles] = useState<File[]>([]);
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [shareFileId, setShareFileId] = useState<string | null>(null);
+  const [selectedUserIds, setSelectedUserIds] = useState<string[]>([]);
 
+  console.log(uploadingFiles) 
+  
   const { data: filesData, isLoading } = useQuery({
     queryKey: ['files'],
     queryFn: () => filesApi.getFiles(),
+  });
+
+  const { data: friendsData } = useQuery({
+    queryKey: ['friends', 'accepted'],
+    queryFn: async () => {
+      const res = await axiosInstance.get('/friends', {
+        params: { status: 'accepted' },
+      });
+      return res.data.friends;
+    },
+    enabled: !!shareFileId,
   });
 
   const uploadMutation = useMutation({
@@ -36,9 +54,7 @@ export default function FilesPage() {
       queryClient.invalidateQueries({ queryKey: ['storageStats'] });
       toast.success('File uploaded successfully');
     },
-    onError: (error: any) => {
-      toast.error(error?.message || 'Upload failed');
-    },
+    onError: () => toast.error('Upload failed'),
   });
 
   const deleteMutation = useMutation({
@@ -49,17 +65,12 @@ export default function FilesPage() {
       toast.success('File deleted successfully');
       setSelectedFile(null);
     },
-    onError: (error: any) => {
-      toast.error(error?.message || 'Delete failed');
-    },
   });
 
   const toggleLikeMutation = useMutation({
     mutationFn: ({ fileId, isLiked }: { fileId: string; isLiked: boolean }) =>
       isLiked ? filesApi.unlikeFile(fileId) : filesApi.likeFile(fileId),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['files'] });
-    },
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['files'] }),
   });
 
   const toggleFavoriteMutation = useMutation({
@@ -67,22 +78,25 @@ export default function FilesPage() {
       isFavorite
         ? filesApi.removeFromFavorites(fileId)
         : filesApi.addToFavorites(fileId),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['files'] }),
+  });
+
+  const shareMutation = useMutation({
+    mutationFn: (userIds: string[]) =>
+      filesApi.shareFile(shareFileId as string, userIds),
     onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['files'] });
+      toast.success('File shared successfully');
+      setShareFileId(null);
+      setSelectedUserIds([]);
     },
+    onError: () => toast.error('Share failed'),
   });
 
   const onDrop = async (acceptedFiles: File[]) => {
     setUploadingFiles(acceptedFiles);
-
     for (const file of acceptedFiles) {
-      try {
-        await uploadMutation.mutateAsync({ file });
-      } catch {
-        // handled by mutation
-      }
+      await uploadMutation.mutateAsync({ file });
     }
-
     setUploadingFiles([]);
   };
 
@@ -91,15 +105,26 @@ export default function FilesPage() {
     multiple: true,
   });
 
-  const handleDownload = (file: any) => {
-    const link = document.createElement('a');
-    link.href = `${API_URL}${file.url}`;
-    link.download = file.name;
-    link.target = '_blank';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    toast.success('Download started');
+  const handleOpen = (file: any) => {
+    window.open(`${API_URL}${file.url}`, '_blank');
+  };
+
+  const handleDownload = async (file: any) => {
+    try {
+      const response = await fetch(`${API_URL}${file.url}`);
+      const blob = await response.blob();
+      const url = window.URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      window.URL.revokeObjectURL(url);
+    } catch (error) {
+      console.error('Download failed:', error);
+      window.open(`${API_URL}${file.url}`, '_blank');
+    }
   };
 
   const typeIcons = {
@@ -114,161 +139,101 @@ export default function FilesPage() {
 
   return (
     <div className="space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-gray-900">My Files</h1>
-        <p className="text-gray-600 mt-1">Upload and manage your files</p>
-      </div>
+      <h1 className="text-3xl font-bold">My Files</h1>
 
       <div
         {...getRootProps()}
-        className={`card cursor-pointer transition-colors ${
-          isDragActive
-            ? 'border-primary-500 bg-primary-50'
-            : 'border-gray-200 hover:border-gray-300'
+        className={`card cursor-pointer ${
+          isDragActive ? 'border-primary-500 bg-primary-50' : ''
         }`}
       >
         <input {...getInputProps()} />
         <div className="text-center py-8">
-          <Upload className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-          {isDragActive ? (
-            <p className="text-primary-600 font-medium">Drop files here...</p>
-          ) : (
-            <>
-              <p className="text-gray-700 font-medium mb-1">
-                Click to upload or drag and drop
-              </p>
-              <p className="text-sm text-gray-500">
-                Support for images, videos, documents and more
-              </p>
-            </>
-          )}
+          <Upload className="w-10 h-10 mx-auto text-gray-400" />
+          <p className="mt-2 text-gray-600">
+            Click or drag files to upload
+          </p>
         </div>
       </div>
 
-      {uploadingFiles.length > 0 && (
-        <div className="card">
-          <h3 className="font-medium text-gray-900 mb-3">Uploading...</h3>
-          {uploadingFiles.map((file, index) => (
-            <div key={index} className="flex items-center gap-3 py-2">
-              <div className="w-8 h-8 border-2 border-primary-600 border-t-transparent rounded-full animate-spin" />
-              <span className="text-sm text-gray-600">{file.name}</span>
-            </div>
-          ))}
-        </div>
-      )}
-
       {isLoading ? (
-        <div className="text-center py-12">
-          <div className="w-8 h-8 border-2 border-primary-600 border-t-transparent rounded-full animate-spin mx-auto" />
-        </div>
-      ) : files.length > 0 ? (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+        <p>Loading...</p>
+      ) : (
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           {files.map((file: any) => {
             const Icon = typeIcons[file.type as keyof typeof typeIcons] || FileIcon;
             const imageSrc = `${API_URL}${file.thumbnail_url || file.url}`;
 
             return (
-              <div key={file.id} className="card group hover:shadow-lg transition-shadow">
-                {file.type === 'image' ? (
-                  <img
-                    src={imageSrc}
-                    alt={file.name}
-                    className="w-full h-32 object-cover rounded-lg mb-3"
-                  />
-                ) : (
-                  <div className="w-full h-32 bg-gray-100 rounded-lg flex items-center justify-center mb-3">
-                    <Icon className="w-12 h-12 text-gray-400" />
-                  </div>
-                )}
+              <div key={file.id} className="card">
+                <div onClick={() => handleOpen(file)} className="cursor-pointer">
+                  {file.type === 'image' ? (
+                    <img src={imageSrc} className="h-32 w-full object-cover rounded" />
+                  ) : (
+                    <div className="h-32 flex items-center justify-center bg-gray-100 rounded">
+                      <Icon className="w-10 h-10 text-gray-400" />
+                    </div>
+                  )}
+                </div>
 
-                <div className="space-y-2">
-                  <p className="text-sm font-medium text-gray-900 truncate">
-                    {file.name}
-                  </p>
-                  <p className="text-xs text-gray-500">
-                    {formatFileSize(file.size)}
-                  </p>
-                  <p className="text-xs text-gray-400">
-                    {formatRelativeTime(file.created_at)}
-                  </p>
+                <p className="mt-2 text-sm font-medium truncate">{file.name}</p>
+                <p className="text-xs text-gray-500">
+                  {formatFileSize(file.size)} • {formatRelativeTime(file.created_at)}
+                </p>
 
-                  <div className="flex items-center gap-2 pt-2">
-                    <button
-                      onClick={() =>
-                        toggleLikeMutation.mutate({
-                          fileId: file.id,
-                          isLiked: file.is_liked,
-                        })
-                      }
-                      className={`p-1.5 rounded hover:bg-gray-100 ${
-                        file.is_liked ? 'text-red-500' : 'text-gray-400'
-                      }`}
-                    >
-                      <Heart
-                        className="w-4 h-4"
-                        fill={file.is_liked ? 'currentColor' : 'none'}
-                      />
-                    </button>
+                <div className="flex items-center gap-2 mt-2">
+                  <button
+                    onClick={() =>
+                      toggleLikeMutation.mutate({
+                        fileId: file.id,
+                        isLiked: file.is_liked,
+                      })
+                    }
+                    className={file.is_liked ? 'text-red-500' : 'text-gray-400'}
+                  >
+                    <Heart fill={file.is_liked ? 'currentColor' : 'none'} />
+                  </button>
 
-                    <button
-                      onClick={() =>
-                        toggleFavoriteMutation.mutate({
-                          fileId: file.id,
-                          isFavorite: file.is_favorite,
-                        })
-                      }
-                      className={`p-1.5 rounded hover:bg-gray-100 ${
-                        file.is_favorite ? 'text-yellow-500' : 'text-gray-400'
-                      }`}
-                    >
-                      <Heart
-                        className="w-4 h-4"
-                        fill={file.is_favorite ? 'currentColor' : 'none'}
-                      />
-                    </button>
+                  <button
+                    onClick={() =>
+                      toggleFavoriteMutation.mutate({
+                        fileId: file.id,
+                        isFavorite: file.is_favorite,
+                      })
+                    }
+                    className={file.is_favorite ? 'text-yellow-500' : 'text-gray-400'}
+                  >
+                    ⭐
+                  </button>
 
-                    <button
-                      onClick={() => handleDownload(file)}
-                      className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600 ml-auto"
-                    >
-                      <Download className="w-4 h-4" />
-                    </button>
+                  <button onClick={() => handleDownload(file)}>
+                    <Download className="w-4 h-4" />
+                  </button>
 
-                    <button
-                      onClick={() => setSelectedFile(file.id)}
-                      className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-600"
-                    >
-                      <MoreVertical className="w-4 h-4" />
-                    </button>
-                  </div>
+                  <button onClick={() => setSelectedFile(file.id)}>
+                    <MoreVertical className="w-4 h-4" />
+                  </button>
                 </div>
 
                 {selectedFile === file.id && (
-                  <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-                    <div className="bg-white rounded-lg p-6 max-w-sm w-full">
-                      <div className="flex items-center justify-between mb-4">
-                        <h3 className="text-lg font-semibold">Delete File</h3>
-                        <button onClick={() => setSelectedFile(null)}>
-                          <X className="w-5 h-5" />
-                        </button>
-                      </div>
-                      <p className="text-gray-600 mb-6">
-                        Are you sure you want to delete "{file.name}"?
-                      </p>
-                      <div className="flex gap-3">
-                        <button
-                          onClick={() => setSelectedFile(null)}
-                          className="flex-1 btn-secondary"
-                        >
-                          Cancel
-                        </button>
-                        <button
-                          onClick={() => deleteMutation.mutate(file.id)}
-                          className="flex-1 bg-red-600 text-white px-4 py-2 rounded-lg"
-                        >
-                          Delete
-                        </button>
-                      </div>
+                  <div className="fixed inset-0 bg-black/40 flex items-center justify-center">
+                    <div className="bg-white p-4 rounded w-80 space-y-3">
+                      <button
+                        onClick={() => {
+                          setShareFileId(file.id);
+                          setSelectedFile(null);
+                        }}
+                        className="w-full flex items-center gap-2"
+                      >
+                        <Share2 className="w-4 h-4" /> Share
+                      </button>
+                      <button
+                        onClick={() => deleteMutation.mutate(file.id)}
+                        className="w-full text-red-600"
+                      >
+                        Delete
+                      </button>
+                      <button onClick={() => setSelectedFile(null)}>Cancel</button>
                     </div>
                   </div>
                 )}
@@ -276,13 +241,53 @@ export default function FilesPage() {
             );
           })}
         </div>
-      ) : (
-        <div className="card text-center py-12">
-          <FileIcon className="w-12 h-12 text-gray-400 mx-auto mb-4" />
-          <p className="text-gray-600 mb-2">No files yet</p>
-          <p className="text-sm text-gray-500">
-            Upload your first file to get started
-          </p>
+      )}
+
+      {shareFileId && (
+        <div className="fixed inset-0 bg-black/40 flex items-center justify-center">
+          <div className="bg-white p-5 rounded w-96">
+            <div className="flex justify-between mb-3">
+              <h3 className="font-semibold">Share File</h3>
+              <button onClick={() => setShareFileId(null)}>
+                <X />
+              </button>
+            </div>
+
+            <div className="max-h-60 overflow-y-auto space-y-2">
+              {friendsData?.map((f: any) => (
+                <label key={f.friend.id} className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    checked={selectedUserIds.includes(f.friend.id)}
+                    onChange={() =>
+                      setSelectedUserIds((prev) =>
+                        prev.includes(f.friend.id)
+                          ? prev.filter((id) => id !== f.friend.id)
+                          : [...prev, f.friend.id]
+                      )
+                    }
+                  />
+                  <span>{f.friend.name}</span>
+                </label>
+              ))}
+            </div>
+
+            <div className="flex gap-2 mt-4">
+              <button
+                onClick={() => setShareFileId(null)}
+                className="flex-1 btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                disabled={selectedUserIds.length === 0}
+                onClick={() => shareMutation.mutate(selectedUserIds)}
+                className="flex-1 bg-primary-600 text-white rounded"
+              >
+                Share
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>
